@@ -140,6 +140,8 @@ The bot reads `config.json` on startup.
 | `mail.detail_cache_seconds` | `300` | How long a single full email answer is cached |
 | `settings.sleep_seconds` | `3600` | Reserved pacing value, not used by the run loop directly |
 
+Three environment variables override the file when set and non empty: `TODAYAI_HOST`, `TODAYAI_PORT` and `TODAYAI_API_KEY`. They exist for container deployment, where the bind host differs from the mounted config and the api key is better passed as a secret. The non loopback rule is unchanged: binding anything but loopback still refuses to start until an api key is set.
+
 Proxy, optional, in `proxy.txt`:
 
 ```
@@ -147,7 +149,7 @@ http://user:pass@host:port
 socks5://user:pass@host:port
 ```
 
-An empty `proxy.txt` means every request to Today AI goes direct.
+An empty `proxy.txt` means every request to Today AI goes direct. With a proxy set it covers every Today request, including the login email code send and verify calls, not only chat and connector traffic.
 
 ---
 
@@ -383,6 +385,8 @@ Today AI accounts are connected using an email one time code, as many as needed.
 ### Gmail Access Through Today AI
 The bot never talks to Google or to any Gmail API directly. Listing, connecting and disconnecting Gmail accounts runs through the Today connector api directly, no chat prompt involved. Reading messages is turned into a plain language instruction, sent to the Today AI account that owns the recipient Gmail as a fresh chat turn, with requests to the same account queued instead of bursting while different accounts run side by side, and the account's own Gmail integration on the Today side supplies the actual data.
 
+That means message reading is a chat prompt to an LLM, not a deterministic Gmail search. Results can be wrong or incomplete: a message can be missed, a snippet can be paraphrased, and the recipient filter is not a strict access boundary by itself. What the server does enforce is routing: a recipient Gmail that is not in the account map, and still unknown after the one by one connector check, is rejected with a clear error, never silently read through the closest or only connected account, and the prompt itself orders an exact recipient match with no substitution. Extracted `otp` and `urls` values are validated in Rust against the returned mail text before they reach the caller, so a code the model invents becomes `null`, but a code the model misses stays missed. Treat the answer as a convenience read, not as proof of what the mailbox holds.
+
 ### Structured Parsing with Repair
 The chat answer is expected back as JSON in a fixed shape. If the first answer cannot be parsed, the bot asks once more with the same question and the broken answer attached, asking specifically for the same shape again, before giving up.
 
@@ -414,10 +418,16 @@ Every call the panel itself handles is recorded with its method, its path, its s
 A single command downloads cloudflared for the current platform if needed and opens a public link to the local panel with no Cloudflare account required.
 
 ### Proxy Support
-An optional proxy in `proxy.txt` routes every request made to Today AI. Leaving the file empty connects directly.
+An optional proxy in `proxy.txt` routes every request made to Today AI, the login email code send and verify calls included. Leaving the file empty connects directly.
 
 ### Docker Support
-A Dockerfile and a compose file are included for container deployment, with the working directory mounted so the session, the cache, and the log stay on the host.
+A Dockerfile and a compose file are included for container deployment, with the database folder and config mounted so the sessions, the account map, the cache, and the log stay on the host. Inside the container the server binds `0.0.0.0` through `TODAYAI_HOST`, because a loopback bind inside a container cannot be reached through a published port. The api key rule is not relaxed for that bind: compose refuses to start until `TODAYAI_API_KEY` is set in the shell or a `.env` file, and the port is published on host loopback only.
+
+```bash
+TODAYAI_API_KEY="a long password only you know" docker compose up -d --build
+```
+
+Keep the same api key value across restarts, the saved sessions are encrypted under it. The api key is a password in a header, it does not encrypt traffic, so do not publish the port beyond loopback without a reverse proxy serving HTTPS, or the tunnel, in front of it.
 
 ---
 

@@ -4,8 +4,20 @@ services:
     image: todaygmail:latest
     container_name: todaygmail
     restart: unless-stopped
+    environment:
+      # The container binds every interface so the published port can
+      # reach it. The api key is required for that bind, exactly like
+      # a non loopback bind outside Docker, so compose refuses to
+      # start until TODAYAI_API_KEY is set in the shell or a .env
+      # file. Keep the same value across restarts, the saved sessions
+      # are encrypted under it.
+      TODAYAI_HOST: "0.0.0.0"
+      TODAYAI_API_KEY: "${TODAYAI_API_KEY:?set TODAYAI_API_KEY to a long password only you know}"
     ports:
-      - "8787:8787"
+      # Published on host loopback only. Put a reverse proxy with
+      # HTTPS, or the tunnel, in front before reaching it from
+      # anywhere else, the api key does not encrypt traffic.
+      - "127.0.0.1:8787:8787"
     volumes:
       - ./database:/data/database
       - ./config.json:/data/config.json

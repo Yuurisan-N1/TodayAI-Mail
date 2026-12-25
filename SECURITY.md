@@ -27,8 +27,9 @@ The panel does not assume:
 | bearer token | memory only, per session | the panel process |
 | proxy url | `proxy.txt` | the panel process, the operator |
 
-`login-state.json` is written with owner only permission on unix and the
-session inside it is encrypted with ChaCha20-Poly1305 under a key derived
+Each session file under `database/sessions/` is written with owner only
+permission on unix and the session inside it is encrypted with
+ChaCha20-Poly1305 under a key derived
 with HKDF-SHA256 from `server.api_key`, with a random salt and nonce per
 save. A plaintext session file from an older version is read once and
 rewritten encrypted automatically, so upgrading never logs you out. When
@@ -66,6 +67,8 @@ chmod 700 .
 - the api keys are shared passwords in config.json, sent as the `X-API-Key` header; there is no per user account, and rotating `server.api_key` means logging in again because the saved session is encrypted under it
 - the audit trail records the direct client ip; behind the tunnel that is loopback, with the first `X-Forwarded-For` value kept alongside when a proxy sends one, and that header can be spoofed by a direct caller
 - no csrf token; with an api key set the custom `X-API-Key` header cannot be attached by a cross origin form, and with an empty key the server is loopback only
+- message reading is a chat prompt to the Today LLM, not a deterministic Gmail search, so results can be wrong or incomplete and the recipient filter is not a strict access boundary by itself; routing does reject a recipient Gmail that is not in the account map instead of reading the closest account, and extracted otp and urls values are validated in Rust against the returned mail text, but a message or code the model misses stays missed
+- the api key does not encrypt traffic; it is a password sent in the `X-API-Key` header over plain HTTP, so anyone who can observe an untrusted network path can read the key and the mail answers. Keep the server on loopback, or put a reverse proxy serving HTTPS, or the tunnel, in front of it. Never publish the plain HTTP port directly to an untrusted network
 - rate limiting covers the login routes (5 code sends and 10 verify tries per email per minute) and the mail routes (`server.mail_rate_limit_per_minute`, default 60 per key identity with full and readonly counted separately, zero disables it), so a leaked key cannot spam Today prompts without bound; it is a quota guard, not a substitute for keeping the keys secret
 
 ## Deploying it
@@ -89,7 +92,13 @@ never share the api key with it, and stop the tunnel when it is not needed:
 ./run.sh stop tunnel
 ```
 
-Docker: keep the published port on loopback and the data folder at `600`.
+Docker: the container binds `0.0.0.0` inside its own network namespace
+through `TODAYAI_HOST`, or the published port would reach nothing, and
+the api key rule still applies to that bind, so compose requires
+`TODAYAI_API_KEY` before it starts. Keep the published port on host
+loopback and the data folder at `600`, and put a reverse proxy serving
+HTTPS, or the tunnel, in front before reaching it from anywhere else.
+The api key alone does not encrypt the traffic.
 
 ```yaml
 ports:
@@ -101,9 +110,14 @@ ports:
 If the session leaks, rotate in this order:
 
 1. sign out the account in the Today app, which kills the session cookie
-2. run `./run.sh stop`, delete `database/login-state.json`
+2. run `./run.sh stop`, then delete that account session file
+   `database/sessions/<account-id>.json` and remove its entry from the
+   account map `database/accounts.json`; for a full reset delete the
+   whole `database/sessions/` folder and `database/accounts.json`
 3. log in again with a fresh code
-4. clear `database/requests.jsonl` if it holds anything private
+4. clear `database/requests.jsonl` and `database/audit.jsonl` if they
+   hold anything private, and rotate `server.api_key` if it may have
+   leaked with the session
 
 
 ## Encrypted backup

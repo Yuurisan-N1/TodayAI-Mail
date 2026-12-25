@@ -6,10 +6,9 @@ use crate::support::error::{AppError, AppResult};
 use crate::today::session::{save_pending_email, StoredSession};
 
 fn http() -> AppResult<Http> {
-    Http::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|err| AppError::http(format!("the login client could not be built: {}", err)))
+    // Same builder as every other Today request, so proxy.txt covers
+    // the login code send and verify calls too.
+    crate::net::proxy::http_client(std::time::Duration::from_secs(45))
 }
 
 pub async fn send_otp(cfg: &Config, email: &str) -> AppResult<()> {

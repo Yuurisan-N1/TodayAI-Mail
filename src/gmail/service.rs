@@ -225,15 +225,47 @@ impl AppState {
     /// Logging in with an email that already exists refreshes that
     /// entry instead of adding a duplicate. Returns the account id.
     pub fn install_session(&self, stored: StoredSession) -> AppResult<String> {
-        let id = {
+        self.install_session_with(stored, |id, session| {
+            crate::accounts::save_account_session(id, session, &self.cfg.server.api_key)
+        })
+    }
+
+    /// Install with the session writer injected, so the failure path is
+    /// testable. The session file is written before the map is saved,
+    /// and any failure rolls the in memory map back, so a login can
+    /// never report success, or leave a map entry, for a session that
+    /// was not actually stored.
+    fn install_session_with<F>(&self, stored: StoredSession, save: F) -> AppResult<String>
+    where
+        F: FnOnce(&str, &StoredSession) -> AppResult<()>,
+    {
+        if stored.email.trim().is_empty() {
+            return Err(AppError::config(String::from(
+                "the verified session carries no Today email, so it was not saved",
+            )));
+        }
+        let (id, snapshot) = {
             let mut registry = self.registry.write().unwrap();
+            let snapshot = registry.clone();
             let id = registry.upsert_today(&stored.email);
             // A fresh login is exactly how an expired session heals.
             registry.clear_session_expired(&id);
-            registry.save()?;
-            id
+            (id, snapshot)
         };
-        crate::accounts::save_account_session(&id, &stored, &self.cfg.server.api_key)?;
+        if id.trim().is_empty() {
+            *self.registry.write().unwrap() = snapshot;
+            return Err(AppError::config(String::from(
+                "the account map produced an empty account id, so the session was not saved",
+            )));
+        }
+        if let Err(err) = save(&id, &stored) {
+            *self.registry.write().unwrap() = snapshot;
+            return Err(err);
+        }
+        if let Err(err) = self.registry.read().unwrap().save() {
+            *self.registry.write().unwrap() = snapshot;
+            return Err(err);
+        }
         let account = Arc::new(Account::from_session(&stored));
         let mut guard = self.sessions.lock().unwrap();
         guard.retain(|(key, _)| key != &id);
@@ -610,7 +642,10 @@ impl AppState {
     /// answers instantly in the normal case. A Gmail missing from the
     /// map, connected outside the panel for example, triggers a slow
     /// one by one connector check that stops as soon as it is found
-    /// and writes what it learned back into the map.
+    /// and writes what it learned back into the map. A recipient that
+    /// is still unknown after that check is rejected outright, even
+    /// with a single Today account, never silently read through the
+    /// closest or only account.
     async fn route_gmail(&self, gmail: Option<&str>) -> AppResult<String> {
         let count = self.account_count();
         if count == 0 {
@@ -622,11 +657,6 @@ impl AppState {
         if let Some(gmail) = gmail {
             if let Some(owner) = self.registry.read().unwrap().owner_of_gmail(gmail) {
                 return Ok(owner);
-            }
-            if count == 1 {
-                // One account can only mean that account, no need to
-                // spend a connector call proving it.
-                return self.target_account_id(None);
             }
             let ids: Vec<String> = self
                 .registry
@@ -970,4 +1000,97 @@ fn save_model(model: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(path, json!({ "model": model }).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::TodayAccount;
+
+    fn state_with_one_account() -> AppState {
+        let cfg = Config::default();
+        let client = Client::new(cfg.clone()).unwrap();
+        let mut registry = Registry::default();
+        let id = registry.upsert_today("owner@example.com");
+        registry.apply_connector_answer(
+            &id,
+            vec![GmailConnection {
+                email: String::from("known@gmail.com"),
+                connection_id: String::from("conn-known"),
+                provider: String::from("gmail"),
+                status: String::from("active"),
+                connected_at: String::new(),
+            }],
+            Some(5),
+            Some(1),
+            String::from("2026-12-25T10:00:00+08:00"),
+        );
+        AppState {
+            cfg: Arc::new(cfg),
+            client: Arc::new(client),
+            registry: Arc::new(RwLock::new(registry)),
+            sessions: Arc::new(Mutex::new(Vec::new())),
+            gates: Arc::new(Mutex::new(HashMap::new())),
+            pending_connects: Arc::new(Mutex::new(HashMap::new())),
+            cache: Arc::new(Mutex::new(Cache::new())),
+            index: Arc::new(Mutex::new(HashMap::new())),
+            logs: Arc::new(Mutex::new(Vec::new())),
+            model: Arc::new(RwLock::new(String::new())),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_recipient_is_rejected_not_read_through_the_only_account() {
+        let state = state_with_one_account();
+        // The known recipient routes from the map with no connector call.
+        assert_eq!(
+            state.route_gmail(Some("known@gmail.com")).await.unwrap(),
+            "today-1"
+        );
+        // A foreign recipient is not in the map and the discovery check
+        // cannot prove it, so it is rejected instead of falling back to
+        // the single connected account.
+        let err = state
+            .route_gmail(Some("foreign@gmail.com"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.label(), "not_found");
+        assert!(err.to_string().contains("foreign@gmail.com"));
+        assert!(err.to_string().contains("not connected"));
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_saved_fails_the_login_and_leaves_no_entry() {
+        let state = state_with_one_account();
+        let stored = StoredSession {
+            email: String::from("new@example.com"),
+            cookie: String::from("cookie=value"),
+            device_id: String::from("device-1"),
+            uid: String::from("uid-1"),
+        };
+        let err = state
+            .install_session_with(stored, |_id, _session| {
+                Err(AppError::io(String::from("the disk is full")))
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("disk is full"));
+        // No phantom account and no empty id success.
+        assert_eq!(state.account_count(), 1);
+        assert!(state
+            .registry
+            .read()
+            .unwrap()
+            .accounts
+            .iter()
+            .all(|item: &TodayAccount| item.email != "new@example.com"));
+        // An empty email is refused before anything is stored.
+        let blank = StoredSession {
+            email: String::new(),
+            cookie: String::from("cookie=value"),
+            device_id: String::new(),
+            uid: String::new(),
+        };
+        assert!(state.install_session_with(blank, |_id, _session| Ok(())).is_err());
+        assert_eq!(state.account_count(), 1);
+    }
 }

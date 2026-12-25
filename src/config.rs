@@ -101,7 +101,39 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> AppResult<Config> {
-        Self::from_path(Path::new(crate::support::consts::CONFIG_FILE))
+        let mut cfg = Self::from_path(Path::new(crate::support::consts::CONFIG_FILE))?;
+        cfg.apply_env_overrides(|name| std::env::var(name).ok());
+        Ok(cfg)
+    }
+
+    /// Environment overrides for container deployment, where the bind
+    /// host must differ from the mounted config file and the api key
+    /// is better passed as a secret than written into that file. An
+    /// empty value never clears a configured one, and the non loopback
+    /// api key rule in the server still applies unchanged.
+    fn apply_env_overrides<F>(&mut self, lookup: F)
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if let Some(host) = lookup("TODAYAI_HOST") {
+            let host = host.trim();
+            if !host.is_empty() {
+                self.server.host = host.to_string();
+            }
+        }
+        if let Some(port) = lookup("TODAYAI_PORT") {
+            if let Ok(port) = port.trim().parse::<u16>() {
+                if port != 0 {
+                    self.server.port = port;
+                }
+            }
+        }
+        if let Some(key) = lookup("TODAYAI_API_KEY") {
+            let key = key.trim();
+            if !key.is_empty() {
+                self.server.api_key = key.to_string();
+            }
+        }
     }
 
     pub fn from_path(path: &Path) -> AppResult<Config> {
@@ -135,5 +167,23 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.settings.sleep_seconds, 3600);
         assert_eq!(cfg.server.port, 8787);
+    }
+
+    #[test]
+    fn environment_overrides_host_port_and_api_key() {
+        let mut cfg = Config::default();
+        cfg.apply_env_overrides(|name| match name {
+            "TODAYAI_HOST" => Some(String::from("0.0.0.0")),
+            "TODAYAI_PORT" => Some(String::from("9999")),
+            "TODAYAI_API_KEY" => Some(String::from("the-secret")),
+            _ => None,
+        });
+        assert_eq!(cfg.server.host, "0.0.0.0");
+        assert_eq!(cfg.server.port, 9999);
+        assert_eq!(cfg.server.api_key, "the-secret");
+        // Empty values never clear what config.json already set.
+        cfg.apply_env_overrides(|_| Some(String::new()));
+        assert_eq!(cfg.server.host, "0.0.0.0");
+        assert_eq!(cfg.server.api_key, "the-secret");
     }
 }

@@ -104,7 +104,7 @@ pub fn inbox_prompt(query: &ListQuery) -> String {
         ));
     }
     lines.push("Search the inbox carefully and completely before you reply.".to_string());
-    lines.push("If the exact recipient address does not exist, read the closest Gmail account of this Today user that matches the recipient text, ignoring case and missing characters.".to_string());
+    lines.push("Read only the exact recipient address named above, ignoring case. Never substitute a similar or closest Gmail account. If that exact address is not connected to this Today user, reply {\"ok\":true,\"messages\":[]} and read no other account.".to_string());
     lines.push("Match the sender by its email address, ignoring case and the display name around it. Include an email only when its sender address matches.".to_string());
     if let Some(subject) = &query.subject {
         lines.push(format!(
@@ -148,7 +148,7 @@ pub fn get_prompt(query: &GetQuery) -> String {
     let mut lines = vec![
         "You are Today Gmail, a JSON only mail backend. Use the Gmail connection of this account. Task GET ONE EMAIL. Return ONLY one JSON object with no markdown and no prose.".to_string(),
         "Schema: {\"ok\":true,\"message\":{\"id\":\"\",\"from\":\"\",\"to\":\"\",\"cc\":\"\",\"subject\":\"\",\"date\":\"\",\"body_text\":\"\",\"attachments\":[],\"truncated\":false,\"otp\":null,\"urls\":[]}}".to_string(),
-        "Rules: return the complete plain text body, never summarize, set truncated true only if the body was cut, never invent data, if no email matches return {\"ok\":false,\"error\":\"not_found\"}.".to_string(),
+        "Rules: return the complete plain text body, never summarize, set truncated true only if the body was cut, never invent data, if no email matches return {\"ok\":false,\"error\":\"not_found\"}. When a target recipient is given, match that exact address ignoring case and never substitute a similar or closest Gmail account; if the exact address is not connected, return {\"ok\":false,\"error\":\"not_found\"}.".to_string(),
         "Extract otp from the subject or body: the verification, login, or one time code exactly as written, 4 to 12 alphanumeric characters, hyphens allowed. Do not use a phone number, date, price, order number, or ordinary word. Use null when there is no such code.".to_string(),
         "Extract urls from the body: every http or https URL in order of appearance, verification, reset password, and login links first when present. Use an empty array when there is no URL.".to_string(),
     ];
@@ -200,6 +200,8 @@ mod tests {
         assert!(prompt.contains("Only include unread emails"));
         assert!(prompt.contains("4 to 12 alphanumeric characters"));
         assert!(prompt.contains("\"otp\":null,\"urls\":[]"));
+        assert!(prompt.contains("Never substitute a similar or closest Gmail account"));
+        assert!(!prompt.contains("read the closest Gmail account"));
     }
 
     #[test]

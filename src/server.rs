@@ -398,13 +398,25 @@ async fn login_verify(State(state): State<AppState>, Json(body): Json<Value>) ->
     let outcome = verify_and_store(&state, &email, &code).await;
     match outcome {
         Ok(session) => {
-            let installed = state.install_session(session.clone());
-            if let Ok(id) = &installed {
-                // A new Today account is one of the few moments the
-                // connector api is read, so its Gmail list and slots
-                // land in the map right away. Best effort only.
-                let _ = state.refresh_account(id).await;
-            }
+            // A session that cannot be stored is a failed login, never
+            // a success with an empty account id.
+            let id = match state.install_session(session.clone()) {
+                Ok(id) => id,
+                Err(err) => {
+                    state.record(
+                        "POST",
+                        "/api/login/verify",
+                        502,
+                        started.elapsed().as_millis(),
+                        "session verified but could not be saved",
+                    );
+                    return fail(err);
+                }
+            };
+            // A new Today account is one of the few moments the
+            // connector api is read, so its Gmail list and slots
+            // land in the map right away. Best effort only.
+            let _ = state.refresh_account(&id).await;
             state.record(
                 "POST",
                 "/api/login/verify",
@@ -415,7 +427,7 @@ async fn login_verify(State(state): State<AppState>, Json(body): Json<Value>) ->
             Json(json!({
                 "ok": true,
                 "email": session.email,
-                "account_id": installed.unwrap_or_default(),
+                "account_id": id,
                 "accounts": state.account_count()
             }))
             .into_response()

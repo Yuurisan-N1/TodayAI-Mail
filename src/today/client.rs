@@ -60,20 +60,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(cfg: Config) -> AppResult<Client> {
-        let mut builder = Http::builder().timeout(Duration::from_secs(90));
-        if let Some(proxy) = crate::net::proxy::load() {
-            let built = reqwest::Proxy::all(&proxy).map_err(|err| {
-                AppError::config(format!("the proxy could not be built: {}", err))
-            })?;
-            builder = builder.proxy(built);
-            crate::support::log::ly(&format!(
-                "Using proxy {}",
-                crate::net::proxy::masked(&proxy)
-            ));
-        }
-        let http = builder.build().map_err(|err| {
-            AppError::http(format!("the http client could not be built: {}", err))
-        })?;
+        let http = crate::net::proxy::http_client(Duration::from_secs(90))?;
         Ok(Client { cfg, http })
     }
 

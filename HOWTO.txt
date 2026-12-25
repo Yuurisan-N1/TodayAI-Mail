@@ -42,7 +42,7 @@ Open http://127.0.0.1:8787
 ./run.sh stop stops the server
 
 PROXY
-Put a proxy URL in proxy.txt to route Today requests through it
+Put a proxy URL in proxy.txt to route every Today request through it, login code send and verify included
 Leave proxy.txt empty for a direct connection
 
 TUNNEL
