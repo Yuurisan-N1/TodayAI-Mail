@@ -1,0 +1,41 @@
+{
+  "description": "Read your Gmail inbox and grab verification codes from JavaScript, through a TodayAI Mail server you run yourself.",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": {
+      "default": "./src/index.js",
+      "import": "./src/index.js",
+      "types": "./src/index.d.ts"
+    }
+  },
+  "files": [
+    "src",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/Yuurisan-N1/TodayAI-Mail",
+  "keywords": [
+    "todayai",
+    "gmail",
+    "otp",
+    "inbox",
+    "mail"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "main": "./src/index.js",
+  "name": "todayaimail",
+  "repository": {
+    "directory": "sdk/javascript",
+    "type": "git",
+    "url": "git+https://github.com/Yuurisan-N1/TodayAI-Mail.git"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "type": "module",
+  "types": "./src/index.d.ts",
+  "version": "0.1.0"
+}
